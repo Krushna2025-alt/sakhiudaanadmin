@@ -67,8 +67,7 @@ function calcDaysBetween(startIso: string, endIso: string): number {
   return Math.max(1, Math.round((e - s) / (1000 * 60 * 60 * 24)) || 1);
 }
 
-const DEFAULT_BANNER =
-  'https://images.unsplash.com/photo-1556905055-8f358a7a47b2?w=900&auto=format&fit=crop&q=80';
+const DEFAULT_BANNER = '';
 
 export const AdCampaignManager: React.FC<AdCampaignManagerProps> = ({
   campaigns,
@@ -99,7 +98,7 @@ export const AdCampaignManager: React.FC<AdCampaignManagerProps> = ({
   const [targetUrl, setTargetUrl] = useState('');
   const [startDate, setStartDate] = useState(todayIso);
   const [endDate, setEndDate] = useState(addDaysToIso(todayIso, 15));
-  const [priceInr, setPriceInr] = useState<number>(7500);
+  const [priceInr, setPriceInr] = useState<number>(0);
   const [paymentStatus, setPaymentStatus] = useState<PaymentStatus>('Pending');
   const [adStatus, setAdStatus] = useState<AdStatus>('Active');
   const [notes, setNotes] = useState('');
@@ -118,7 +117,7 @@ export const AdCampaignManager: React.FC<AdCampaignManagerProps> = ({
     setTargetUrl('');
     setStartDate(t);
     setEndDate(addDaysToIso(t, 15));
-    setPriceInr(7500);
+    setPriceInr(0);
     setPaymentStatus('Pending');
     setAdStatus('Active');
     setNotes('');
@@ -140,7 +139,7 @@ export const AdCampaignManager: React.FC<AdCampaignManagerProps> = ({
       setTargetUrl('');
       setStartDate(t);
       setEndDate(addDaysToIso(t, days));
-      setPriceInr(prefillDraft.priceInr || 7500);
+      setPriceInr(prefillDraft.priceInr || 0);
       setPaymentStatus('Invoice Sent');
       setAdStatus('Scheduled');
       setNotes(prefillDraft.notes || '');
@@ -180,9 +179,6 @@ export const AdCampaignManager: React.FC<AdCampaignManagerProps> = ({
   const handleDurationPreset = (days: number) => {
     setFormError('');
     setEndDate(addDaysToIso(startDate, days));
-    if (days === 7) setPriceInr(3000);
-    if (days === 15) setPriceInr(7500);
-    if (days === 30) setPriceInr(15000);
   };
 
   const handleLocalImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -416,15 +412,19 @@ export const AdCampaignManager: React.FC<AdCampaignManagerProps> = ({
                     <Calendar className="w-3.5 h-3.5 text-rose-600" aria-hidden="true" />
                     {ad.startDate} → {ad.endDate}
                   </span>
-                  <a
-                    href={sanitizeHttpUrl(ad.targetUrl)}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-rose-600 hover:text-rose-700 font-semibold flex items-center gap-1"
-                  >
-                    <span>Target Link</span>
-                    <ExternalLink className="w-3 h-3" aria-hidden="true" />
-                  </a>
+                  {sanitizeHttpUrl(ad.targetUrl) ? (
+                    <a
+                      href={sanitizeHttpUrl(ad.targetUrl)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-rose-600 hover:text-rose-700 font-semibold flex items-center gap-1"
+                    >
+                      <span>Target Link</span>
+                      <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                    </a>
+                  ) : (
+                    <span className="text-slate-400">No target URL</span>
+                  )}
                 </div>
 
                 {/* Action Buttons */}

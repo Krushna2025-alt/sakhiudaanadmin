@@ -33,7 +33,7 @@ export function handleBannerImageError(e: SyntheticEvent<HTMLImageElement>): voi
 }
 
 /** Validates that a user-entered target URL uses a safe http/https scheme. */
-export function sanitizeHttpUrl(rawUrl: string, fallback = 'https://example.com/sakhi-partner'): string {
+export function sanitizeHttpUrl(rawUrl: string, fallback = ''): string {
   const trimmed = rawUrl.trim();
   if (!trimmed) return fallback;
   try {

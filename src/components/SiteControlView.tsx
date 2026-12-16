@@ -187,7 +187,8 @@ export const SiteControlView: React.FC<SiteControlViewProps> = ({
             type="text"
             value={draft.announcementText}
             onChange={(e) => setDraft({ ...draft, announcementText: e.target.value })}
-            className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-300 text-xs text-slate-900"
+            placeholder="Enter announcement banner text..."
+            className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-300 text-xs text-slate-900 placeholder-slate-400"
           />
         </div>
 
@@ -201,7 +202,8 @@ export const SiteControlView: React.FC<SiteControlViewProps> = ({
               type="email"
               value={draft.adSalesEmail}
               onChange={(e) => setDraft({ ...draft, adSalesEmail: e.target.value })}
-              className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-300 text-xs text-slate-900"
+              placeholder="ads@your-domain.org"
+              className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-300 text-xs text-slate-900 placeholder-slate-400"
             />
           </div>
 
@@ -214,7 +216,8 @@ export const SiteControlView: React.FC<SiteControlViewProps> = ({
               type="email"
               value={draft.supportEmail}
               onChange={(e) => setDraft({ ...draft, supportEmail: e.target.value })}
-              className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-300 text-xs text-slate-900"
+              placeholder="support@your-domain.org"
+              className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-300 text-xs text-slate-900 placeholder-slate-400"
             />
           </div>
         </div>

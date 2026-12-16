@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { Menu } from 'lucide-react';
 import {
   AdCampaign,
@@ -23,13 +23,21 @@ import { BrandMailbox } from './components/BrandMailbox';
 import { PricingManager } from './components/PricingManager';
 import { SiteControlView } from './components/SiteControlView';
 import { IntegrationHub } from './components/IntegrationHub';
+import {
+  fetchGmailInbox,
+  isValidAppsScriptUrl,
+  loadSavedAppsScriptConfig,
+  saveAppsScriptConfig,
+  sendGmailReply,
+} from './utils/gmailSync';
 
 const STORAGE_KEYS = {
   auth: 'sakhi_admin_session_v1',
-  campaigns: 'sakhi_admin_campaigns_v1',
-  inquiries: 'sakhi_admin_inquiries_v1',
-  packages: 'sakhi_admin_packages_v1',
-  siteConfig: 'sakhi_admin_site_config_v1',
+  campaigns: 'sakhi_admin_campaigns_v2',
+  inquiries: 'sakhi_admin_inquiries_v2',
+  packages: 'sakhi_admin_packages_v2',
+  siteConfig: 'sakhi_admin_site_config_v2',
+  dismissedGmailIds: 'sakhi_mailbox_dismissed_ids_v1',
 };
 
 function loadJson<T>(key: string, fallback: T): T {
@@ -61,6 +69,19 @@ export default function App() {
   const [siteConfig, setSiteConfig] = useState<SiteControlConfig>(() =>
     loadJson(STORAGE_KEYS.siteConfig, INITIAL_SITE_CONTROL)
   );
+  const [dismissedGmailIds, setDismissedGmailIds] = useState<string[]>(() =>
+    loadJson(STORAGE_KEYS.dismissedGmailIds, [])
+  );
+
+  // Mailbox-only Gmail Apps Script sync state (sakhiudaanadmin@gmail.com)
+  const [gmailConfig, setGmailConfig] = useState<{ url: string; secret: string }>(() =>
+    loadSavedAppsScriptConfig()
+  );
+  const [isSyncingGmail, setIsSyncingGmail] = useState(false);
+  const [gmailSyncError, setGmailSyncError] = useState('');
+  const [lastGmailSyncAt, setLastGmailSyncAt] = useState<string | null>(null);
+  const dismissedRef = useRef<string[]>(dismissedGmailIds);
+  dismissedRef.current = dismissedGmailIds;
 
   const [selectedMailId, setSelectedMailId] = useState<string | null>(null);
   const [adPrefillDraft, setAdPrefillDraft] = useState<AdDraftPrefill | null>(null);
@@ -90,6 +111,79 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem(STORAGE_KEYS.siteConfig, JSON.stringify(siteConfig));
   }, [siteConfig]);
+
+  useEffect(() => {
+    localStorage.setItem(STORAGE_KEYS.dismissedGmailIds, JSON.stringify(dismissedGmailIds));
+  }, [dismissedGmailIds]);
+
+  const syncGmailInbox = useCallback(
+    async (overrideConfig?: { url: string; secret: string }): Promise<boolean> => {
+      const cfg = overrideConfig ?? gmailConfig;
+      if (!isValidAppsScriptUrl(cfg.url)) {
+        return false;
+      }
+
+      setIsSyncingGmail(true);
+      try {
+        const { mails, syncedAt } = await fetchGmailInbox(cfg.url, cfg.secret);
+        const dismissedSet = new Set(dismissedRef.current);
+
+        setInquiries((prev) => {
+          const existingById = new Map(prev.map((item) => [item.id, item]));
+          const manualOnly = prev.filter((item) => !item.id.startsWith('gmail-'));
+
+          const mergedGmail = mails
+            .filter((item) => !dismissedSet.has(item.id))
+            .map((incoming) => {
+              const existing = existingById.get(incoming.id);
+              if (!existing) return incoming;
+
+              const preservedStatus =
+                existing.status === 'Converted' || existing.status === 'Archived'
+                  ? existing.status
+                  : incoming.replies.length > 0 || existing.replies.length > 0
+                  ? 'Replied'
+                  : incoming.status;
+
+              const mergedReplies =
+                incoming.replies.length >= existing.replies.length
+                  ? incoming.replies
+                  : existing.replies;
+
+              return {
+                ...incoming,
+                status: preservedStatus,
+                replies: mergedReplies,
+              };
+            });
+
+          return [...mergedGmail, ...manualOnly].sort(
+            (a, b) => new Date(b.receivedAt).getTime() - new Date(a.receivedAt).getTime()
+          );
+        });
+
+        setLastGmailSyncAt(syncedAt);
+        setGmailSyncError('');
+        return true;
+      } catch (err) {
+        setGmailSyncError(err instanceof Error ? err.message : 'Unable to sync Gmail inbox.');
+        return false;
+      } finally {
+        setIsSyncingGmail(false);
+      }
+    },
+    [gmailConfig]
+  );
+
+  // Automatically sync incoming emails to sakhiudaanadmin@gmail.com when configured
+  useEffect(() => {
+    if (!adminUser || !isValidAppsScriptUrl(gmailConfig.url)) return;
+    void syncGmailInbox();
+    const timer = window.setInterval(() => {
+      void syncGmailInbox();
+    }, 15000);
+    return () => window.clearInterval(timer);
+  }, [adminUser, gmailConfig.url, gmailConfig.secret, syncGmailInbox]);
 
   const handleClearPrefill = useCallback(() => setAdPrefillDraft(null), []);
   const handleConsumeCreateSignal = useCallback(() => setOpenCreateAdSignal(0), []);
@@ -131,7 +225,29 @@ export default function App() {
     setCampaigns((prev) => prev.filter((c) => c.id !== id));
   };
 
-  const handleReplyMail = (mailId: string, replyText: string) => {
+  const handleReplyMail = async (
+    mailId: string,
+    replyText: string
+  ): Promise<{ sentViaGmail: boolean }> => {
+    const targetMail = inquiries.find((m) => m.id === mailId);
+    let sentAt = new Date().toISOString();
+    let sentViaGmail = false;
+
+    if (
+      targetMail?.source === 'gmail' &&
+      targetMail.gmailThreadId &&
+      isValidAppsScriptUrl(gmailConfig.url)
+    ) {
+      const res = await sendGmailReply(
+        gmailConfig.url,
+        targetMail.gmailThreadId,
+        replyText,
+        gmailConfig.secret
+      );
+      sentAt = res.sentAt;
+      sentViaGmail = true;
+    }
+
     setInquiries((prev) =>
       prev.map((m) =>
         m.id === mailId
@@ -142,7 +258,7 @@ export default function App() {
                 ...m.replies,
                 {
                   id: `rep-${Date.now()}`,
-                  sentAt: new Date().toISOString(),
+                  sentAt,
                   message: replyText,
                 },
               ],
@@ -150,6 +266,8 @@ export default function App() {
           : m
       )
     );
+
+    return { sentViaGmail };
   };
 
   const handleConvertMailToAd = (mail: BrandInquiryMail) => {
@@ -184,6 +302,9 @@ export default function App() {
   };
 
   const handleDeleteMail = (mailId: string) => {
+    if (mailId.startsWith('gmail-')) {
+      setDismissedGmailIds((prev) => (prev.includes(mailId) ? prev : [...prev, mailId]));
+    }
     setInquiries((prev) => prev.filter((m) => m.id !== mailId));
     if (selectedMailId === mailId) setSelectedMailId(null);
   };
@@ -193,6 +314,7 @@ export default function App() {
   ) => {
     const created: BrandInquiryMail = {
       ...mailData,
+      source: 'manual',
       id: `mail-${Date.now()}`,
       receivedAt: new Date().toISOString(),
       status: 'Unread',
@@ -202,11 +324,48 @@ export default function App() {
     setSelectedMailId(created.id);
   };
 
+  const handleSaveGmailConfig = async (
+    url: string,
+    secret: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const cleanUrl = url.trim();
+    const cleanSecret = secret.trim();
+
+    if (!cleanUrl) {
+      saveAppsScriptConfig('', '');
+      setGmailConfig({ url: '', secret: '' });
+      setGmailSyncError('');
+      setLastGmailSyncAt(null);
+      return { ok: true };
+    }
+
+    if (!isValidAppsScriptUrl(cleanUrl)) {
+      return {
+        ok: false,
+        error:
+          'Enter a valid Google Apps Script URL starting with https://script.google.com/macros/s/...',
+      };
+    }
+
+    saveAppsScriptConfig(cleanUrl, cleanSecret);
+    const nextConfig = { url: cleanUrl, secret: cleanSecret };
+    setGmailConfig(nextConfig);
+    const synced = await syncGmailInbox(nextConfig);
+    if (!synced) {
+      return {
+        ok: false,
+        error: 'Saved URL, but syncing failed. Check that the Web App is deployed as "Anyone".',
+      };
+    }
+    return { ok: true };
+  };
+
   const handleResetSampleData = () => {
     setCampaigns(INITIAL_AD_CAMPAIGNS);
     setInquiries(INITIAL_BRAND_INQUIRIES);
     setPackages(INITIAL_AD_PACKAGES);
     setSiteConfig(INITIAL_SITE_CONTROL);
+    setDismissedGmailIds([]);
     setSelectedMailId(null);
     setAdPrefillDraft(null);
     setOpenCreateAdSignal(0);
@@ -293,6 +452,13 @@ export default function App() {
               onRestoreMail={handleRestoreMail}
               onDeleteMail={handleDeleteMail}
               onAddNewMail={handleAddNewMail}
+              gmailUrl={gmailConfig.url}
+              gmailSecret={gmailConfig.secret}
+              isSyncingGmail={isSyncingGmail}
+              gmailSyncError={gmailSyncError}
+              lastGmailSyncAt={lastGmailSyncAt}
+              onSyncGmail={() => syncGmailInbox()}
+              onSaveGmailConfig={handleSaveGmailConfig}
             />
           )}
 
@@ -300,8 +466,16 @@ export default function App() {
             <PricingManager
               packages={packages}
               campaigns={campaigns}
-              onUpdatePackage={(updated) =>
-                setPackages((prev) => prev.map((p) => (p.id === updated.id ? updated : p)))
+              onSavePackage={(saved) =>
+                setPackages((prev) => {
+                  const exists = prev.some((p) => p.id === saved.id);
+                  return exists
+                    ? prev.map((p) => (p.id === saved.id ? saved : p))
+                    : [...prev, saved];
+                })
+              }
+              onDeletePackage={(id) =>
+                setPackages((prev) => prev.filter((p) => p.id !== id))
               }
             />
           )}

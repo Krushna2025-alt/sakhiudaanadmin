@@ -11,8 +11,12 @@ import {
   Clock,
   IndianRupee,
   Plus,
-  Sparkles,
   CheckCircle2,
+  RefreshCw,
+  Settings2,
+  Copy,
+  Check,
+  AlertCircle,
 } from 'lucide-react';
 import {
   AdPlacement,
@@ -21,17 +25,29 @@ import {
 } from '../types/admin';
 import { AD_PLACEMENTS } from '../data/initialAdminData';
 import { ModalDialog } from './ModalDialog';
+import {
+  GOOGLE_APPS_SCRIPT_CODE,
+  MAILBOX_GMAIL_ADDRESS,
+  isValidAppsScriptUrl,
+} from '../utils/gmailSync';
 
 interface BrandMailboxProps {
   inquiries: BrandInquiryMail[];
   selectedMailId: string | null;
   onSelectMail: (id: string) => void;
-  onReplyMail: (mailId: string, replyText: string) => void;
+  onReplyMail: (mailId: string, replyText: string) => Promise<{ sentViaGmail: boolean }>;
   onConvertToAd: (mail: BrandInquiryMail) => void;
   onArchiveMail: (mailId: string) => void;
   onRestoreMail: (mailId: string) => void;
   onDeleteMail: (mailId: string) => void;
   onAddNewMail: (mail: Omit<BrandInquiryMail, 'id' | 'receivedAt' | 'status' | 'replies'>) => void;
+  gmailUrl: string;
+  gmailSecret: string;
+  isSyncingGmail: boolean;
+  gmailSyncError: string;
+  lastGmailSyncAt: string | null;
+  onSyncGmail: () => Promise<boolean>;
+  onSaveGmailConfig: (url: string, secret: string) => Promise<{ ok: boolean; error?: string }>;
 }
 
 export const BrandMailbox: React.FC<BrandMailboxProps> = ({
@@ -44,15 +60,34 @@ export const BrandMailbox: React.FC<BrandMailboxProps> = ({
   onRestoreMail,
   onDeleteMail,
   onAddNewMail,
+  gmailUrl,
+  gmailSecret,
+  isSyncingGmail,
+  gmailSyncError,
+  lastGmailSyncAt,
+  onSyncGmail,
+  onSaveGmailConfig,
 }) => {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'All' | InquiryStatus>('All');
   const [replyText, setReplyText] = useState('');
+  const [sendingReply, setSendingReply] = useState(false);
   const [showAddMailModal, setShowAddMailModal] = useState(false);
+  const [showGmailSetupModal, setShowGmailSetupModal] = useState(false);
+
   const [statusToast, setStatusToast] = useState('');
+  const [errorToast, setErrorToast] = useState('');
+  const [copiedEmail, setCopiedEmail] = useState(false);
+  const [copiedScript, setCopiedScript] = useState(false);
   const toastTimerRef = useRef<number | null>(null);
 
-  // Add incoming company mail form (lead logging)
+  // Gmail Apps Script setup form
+  const [draftGasUrl, setDraftGasUrl] = useState(gmailUrl);
+  const [draftGasSecret, setDraftGasSecret] = useState(gmailSecret);
+  const [setupError, setSetupError] = useState('');
+  const [savingSetup, setSavingSetup] = useState(false);
+
+  // Add incoming company mail form
   const [companyName, setCompanyName] = useState('');
   const [contactPerson, setContactPerson] = useState('');
   const [senderEmail, setSenderEmail] = useState('');
@@ -61,7 +96,14 @@ export const BrandMailbox: React.FC<BrandMailboxProps> = ({
   const [message, setMessage] = useState('');
   const [requestedPlacement, setRequestedPlacement] = useState<AdPlacement>('Home Mid-Banner');
   const [requestedDurationDays, setRequestedDurationDays] = useState(15);
-  const [proposedBudgetInr, setProposedBudgetInr] = useState(7500);
+  const [proposedBudgetInr, setProposedBudgetInr] = useState(0);
+
+  const isGmailConnected = isValidAppsScriptUrl(gmailUrl);
+
+  useEffect(() => {
+    setDraftGasUrl(gmailUrl);
+    setDraftGasSecret(gmailSecret);
+  }, [gmailUrl, gmailSecret]);
 
   useEffect(() => {
     return () => {
@@ -71,12 +113,21 @@ export const BrandMailbox: React.FC<BrandMailboxProps> = ({
     };
   }, []);
 
-  const showToast = (msg: string) => {
-    setStatusToast(msg);
+  const showToast = (msg: string, isError = false) => {
+    if (isError) {
+      setErrorToast(msg);
+      setStatusToast('');
+    } else {
+      setStatusToast(msg);
+      setErrorToast('');
+    }
     if (toastTimerRef.current !== null) {
       window.clearTimeout(toastTimerRef.current);
     }
-    toastTimerRef.current = window.setTimeout(() => setStatusToast(''), 2500);
+    toastTimerRef.current = window.setTimeout(() => {
+      setStatusToast('');
+      setErrorToast('');
+    }, 3500);
   };
 
   const filtered = inquiries.filter((m) => {
@@ -99,19 +150,82 @@ export const BrandMailbox: React.FC<BrandMailboxProps> = ({
     }
   }, [activeMail, selectedMailId, onSelectMail]);
 
-  const handleSendReply = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!activeMail || !replyText.trim()) return;
-    onReplyMail(activeMail.id, replyText.trim());
-    setReplyText('');
-    showToast(`Reply sent and saved for ${activeMail.companyName}.`);
+  const handleCopyAddress = async () => {
+    try {
+      await navigator.clipboard.writeText(MAILBOX_GMAIL_ADDRESS);
+      setCopiedEmail(true);
+      window.setTimeout(() => setCopiedEmail(false), 2000);
+    } catch {
+      // Ignore clipboard permission errors
+    }
   };
 
-  const handleInsertSampleReply = () => {
-    if (!activeMail) return;
-    setReplyText(
-      `Hello ${activeMail.contactPerson},\n\nThank you for your interest in advertising with Sakhi Udaan! Our ${activeMail.requestedPlacement} slot for ${activeMail.requestedDurationDays} days is available. Please share your banner creative (1200x360px) and preferred start date to schedule your campaign.`
-    );
+  const handleCopyScript = async () => {
+    try {
+      await navigator.clipboard.writeText(GOOGLE_APPS_SCRIPT_CODE);
+      setCopiedScript(true);
+      window.setTimeout(() => setCopiedScript(false), 2000);
+    } catch {
+      // Ignore clipboard permission errors
+    }
+  };
+
+  const handleSendReply = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeMail || !replyText.trim() || sendingReply) return;
+
+    setSendingReply(true);
+    try {
+      const { sentViaGmail } = await onReplyMail(activeMail.id, replyText.trim());
+      setReplyText('');
+      showToast(
+        sentViaGmail
+          ? `Reply emailed from ${MAILBOX_GMAIL_ADDRESS} to ${activeMail.senderEmail}.`
+          : `Reply saved for ${activeMail.companyName}.`
+      );
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Failed to send reply via Gmail.',
+        true
+      );
+    } finally {
+      setSendingReply(false);
+    }
+  };
+
+  const handleSaveGmailSetup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSetupError('');
+    setSavingSetup(true);
+    try {
+      const result = await onSaveGmailConfig(draftGasUrl, draftGasSecret);
+      if (!result.ok) {
+        setSetupError(result.error || 'Could not save Gmail connection.');
+        return;
+      }
+      setShowGmailSetupModal(false);
+      showToast(
+        draftGasUrl.trim()
+          ? `Connected & synced ${MAILBOX_GMAIL_ADDRESS}.`
+          : 'Disconnected Gmail Web App sync.'
+      );
+    } finally {
+      setSavingSetup(false);
+    }
+  };
+
+  const handleDisconnectGmail = async () => {
+    setSetupError('');
+    setSavingSetup(true);
+    try {
+      await onSaveGmailConfig('', '');
+      setDraftGasUrl('');
+      setDraftGasSecret('');
+      setShowGmailSetupModal(false);
+      showToast('Disconnected Gmail Web App sync.');
+    } finally {
+      setSavingSetup(false);
+    }
   };
 
   const handleLogMailSubmit = (e: React.FormEvent) => {
@@ -123,10 +237,10 @@ export const BrandMailbox: React.FC<BrandMailboxProps> = ({
       senderEmail: senderEmail.trim(),
       phone: phone.trim() || 'Not provided',
       subject: subject.trim(),
-      message: message.trim() || 'Requesting advertisement slot details on Sakhi Udaan.',
+      message: message.trim(),
       requestedPlacement,
       requestedDurationDays: Math.max(1, Number(requestedDurationDays) || 15),
-      proposedBudgetInr: Math.max(0, Number(proposedBudgetInr) || 5000),
+      proposedBudgetInr: Math.max(0, Number(proposedBudgetInr) || 0),
     });
     showToast(`Added inquiry from ${companyName.trim()} to inbox.`);
     setCompanyName('');
@@ -148,20 +262,143 @@ export const BrandMailbox: React.FC<BrandMailboxProps> = ({
             <span>Brand Advertisement Mailbox</span>
           </h1>
           <p className="text-xs text-slate-600 mt-1">
-            View emails from companies &amp; brands wanting to advertise on Sakhi Udaan, reply, and
-            convert approved requests directly into live ad campaigns.
+            Receive brand sponsorship emails sent to{' '}
+            <strong className="text-slate-900">{MAILBOX_GMAIL_ADDRESS}</strong>, reply directly,
+            and convert inquiries into ad campaigns.
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setShowAddMailModal(true)}
-          className="px-4 py-2.5 rounded-xl bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 text-xs font-bold flex items-center gap-1.5 cursor-pointer self-start sm:self-auto shadow-2xs"
-        >
-          <Plus className="w-4 h-4 text-rose-600" aria-hidden="true" />
-          <span>Log / Test Incoming Mail</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+          <button
+            type="button"
+            onClick={() => {
+              setSetupError('');
+              setShowGmailSetupModal(true);
+            }}
+            className="px-3.5 py-2.5 rounded-xl bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-2xs"
+          >
+            <Settings2 className="w-4 h-4 text-rose-600" aria-hidden="true" />
+            <span>{isGmailConnected ? 'Gmail Settings' : 'Connect Gmail'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowAddMailModal(true)}
+            className="px-4 py-2.5 rounded-xl bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-2xs"
+          >
+            <Plus className="w-4 h-4 text-rose-600" aria-hidden="true" />
+            <span>Log Incoming Mail</span>
+          </button>
+        </div>
       </div>
+
+      {/* Gmail Receiving Status Bar */}
+      <div
+        className={`p-4 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+          isGmailConnected
+            ? 'bg-emerald-50/70 border-emerald-200'
+            : 'bg-amber-50/80 border-amber-200'
+        }`}
+      >
+        <div className="flex items-start sm:items-center gap-3 min-w-0">
+          <div
+            className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border ${
+              isGmailConnected
+                ? 'bg-white border-emerald-200 text-emerald-700'
+                : 'bg-white border-amber-200 text-amber-700'
+            }`}
+          >
+            <Mail className="w-4 h-4" aria-hidden="true" />
+          </div>
+
+          <div className="min-w-0 space-y-0.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-extrabold text-slate-900">
+                Receiving Address: {MAILBOX_GMAIL_ADDRESS}
+              </span>
+              <button
+                type="button"
+                onClick={handleCopyAddress}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-slate-200 text-[10px] font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                {copiedEmail ? (
+                  <Check className="w-3 h-3 text-emerald-600" aria-hidden="true" />
+                ) : (
+                  <Copy className="w-3 h-3" aria-hidden="true" />
+                )}
+                <span>{copiedEmail ? 'Copied' : 'Copy'}</span>
+              </button>
+              <span
+                className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                  isGmailConnected
+                    ? 'bg-emerald-600 text-white'
+                    : 'bg-amber-200/80 text-amber-900'
+                }`}
+              >
+                {isGmailConnected ? 'Live Sync Active' : 'Apps Script Setup Needed'}
+              </span>
+            </div>
+
+            <p className="text-[11px] text-slate-600">
+              {isGmailConnected
+                ? `Auto-checking ${MAILBOX_GMAIL_ADDRESS} every 15s.${
+                    lastGmailSyncAt
+                      ? ` Last synced: ${new Date(lastGmailSyncAt).toLocaleTimeString()}`
+                      : ''
+                  }`
+                : `Deploy the Google Apps Script inside ${MAILBOX_GMAIL_ADDRESS} and paste its Web App URL so incoming emails appear here automatically.`}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          {isGmailConnected ? (
+            <button
+              type="button"
+              disabled={isSyncingGmail}
+              onClick={() => void onSyncGmail()}
+              className="px-3.5 py-2 rounded-xl bg-white hover:bg-slate-50 border border-emerald-300 text-emerald-800 text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${isSyncingGmail ? 'animate-spin' : ''}`}
+                aria-hidden="true"
+              />
+              <span>{isSyncingGmail ? 'Syncing...' : 'Sync Now'}</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setSetupError('');
+                setShowGmailSetupModal(true);
+              }}
+              className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold cursor-pointer"
+            >
+              Setup Google Apps Script
+            </button>
+          )}
+        </div>
+      </div>
+
+      {gmailSyncError && (
+        <div
+          role="alert"
+          className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-medium flex items-center gap-2"
+        >
+          <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" aria-hidden="true" />
+          <span>Gmail Sync Error: {gmailSyncError}</span>
+        </div>
+      )}
+
+      {errorToast && (
+        <div
+          role="alert"
+          className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-bold flex items-center gap-2"
+        >
+          <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" aria-hidden="true" />
+          <span>{errorToast}</span>
+        </div>
+      )}
 
       {statusToast && (
         <div
@@ -216,7 +453,9 @@ export const BrandMailbox: React.FC<BrandMailboxProps> = ({
           <div className="flex-1 overflow-y-auto divide-y divide-slate-200">
             {filtered.length === 0 ? (
               <div className="p-10 text-center text-xs text-slate-500">
-                No brand inquiry emails match this filter.
+                {inquiries.length === 0
+                  ? `No emails yet. Any email sent to ${MAILBOX_GMAIL_ADDRESS} will appear here once Gmail Sync is connected.`
+                  : 'No brand inquiry emails match this filter.'}
               </div>
             ) : (
               filtered.map((mail) => {
@@ -239,9 +478,11 @@ export const BrandMailbox: React.FC<BrandMailboxProps> = ({
                         )}
                         <span className="truncate">{mail.companyName}</span>
                       </span>
-                      <span className="text-[11px] font-bold text-emerald-700 shrink-0">
-                        ₹{mail.proposedBudgetInr.toLocaleString('en-IN')}
-                      </span>
+                      {mail.proposedBudgetInr > 0 && (
+                        <span className="text-[11px] font-bold text-emerald-700 shrink-0">
+                          ₹{mail.proposedBudgetInr.toLocaleString('en-IN')}
+                        </span>
+                      )}
                     </div>
                     <p className="text-xs text-slate-800 font-semibold truncate">{mail.subject}</p>
                     <p className="text-[11px] text-slate-500 truncate">{mail.senderEmail}</p>
@@ -249,19 +490,26 @@ export const BrandMailbox: React.FC<BrandMailboxProps> = ({
                       <span className="text-slate-500">
                         {mail.requestedPlacement} • {mail.requestedDurationDays}d
                       </span>
-                      <span
-                        className={`px-2 py-0.5 rounded-full font-bold ${
-                          mail.status === 'Unread'
-                            ? 'bg-rose-100 text-rose-700'
-                            : mail.status === 'Converted'
-                            ? 'bg-emerald-100 text-emerald-700'
-                            : mail.status === 'Replied'
-                            ? 'bg-sky-100 text-sky-700'
-                            : 'bg-slate-200 text-slate-700'
-                        }`}
-                      >
-                        {mail.status}
-                      </span>
+                      <div className="flex items-center gap-1">
+                        {mail.source === 'gmail' && (
+                          <span className="px-1.5 py-0.5 rounded-full font-bold bg-purple-100 text-purple-800">
+                            Gmail
+                          </span>
+                        )}
+                        <span
+                          className={`px-2 py-0.5 rounded-full font-bold ${
+                            mail.status === 'Unread'
+                              ? 'bg-rose-100 text-rose-700'
+                              : mail.status === 'Converted'
+                              ? 'bg-emerald-100 text-emerald-700'
+                              : mail.status === 'Replied'
+                              ? 'bg-sky-100 text-sky-700'
+                              : 'bg-slate-200 text-slate-700'
+                          }`}
+                        >
+                          {mail.status}
+                        </span>
+                      </div>
                     </div>
                   </button>
                 );
@@ -273,9 +521,13 @@ export const BrandMailbox: React.FC<BrandMailboxProps> = ({
         {/* Right: Mail Detail Reader & Reply */}
         <div className="lg:col-span-7 rounded-2xl bg-white border border-slate-200 shadow-xs flex flex-col overflow-hidden">
           {!activeMail ? (
-            <div className="flex-1 flex flex-col items-center justify-center p-10 text-slate-500 space-y-2">
+            <div className="flex-1 flex flex-col items-center justify-center p-10 text-slate-500 space-y-2 text-center">
               <Mail className="w-10 h-10 text-slate-300" aria-hidden="true" />
-              <p className="text-xs font-semibold">Select a company email to read details</p>
+              <p className="text-xs font-semibold">
+                {inquiries.length === 0
+                  ? `Emails sent to ${MAILBOX_GMAIL_ADDRESS} will show up here.`
+                  : 'Select a company email to read details'}
+              </p>
             </div>
           ) : (
             <>
@@ -338,7 +590,7 @@ export const BrandMailbox: React.FC<BrandMailboxProps> = ({
                       type="button"
                       onClick={() => {
                         onDeleteMail(activeMail.id);
-                        showToast(`Deleted inquiry from ${activeMail.companyName}.`);
+                        showToast(`Removed inquiry from ${activeMail.companyName}.`);
                       }}
                       aria-label={`Delete inquiry from ${activeMail.companyName}`}
                       className="p-2 rounded-xl bg-white hover:bg-rose-50 border border-slate-200 text-slate-600 hover:text-rose-600 cursor-pointer"
@@ -357,10 +609,12 @@ export const BrandMailbox: React.FC<BrandMailboxProps> = ({
                     <Phone className="w-3 h-3 text-rose-600" aria-hidden="true" />
                     {activeMail.phone}
                   </span>
-                  <span className="px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 font-bold flex items-center gap-1">
-                    <IndianRupee className="w-3 h-3" aria-hidden="true" />
-                    Budget: ₹{activeMail.proposedBudgetInr.toLocaleString('en-IN')}
-                  </span>
+                  {activeMail.proposedBudgetInr > 0 && (
+                    <span className="px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 font-bold flex items-center gap-1">
+                      <IndianRupee className="w-3 h-3" aria-hidden="true" />
+                      Budget: ₹{activeMail.proposedBudgetInr.toLocaleString('en-IN')}
+                    </span>
+                  )}
                   <span className="px-2.5 py-1 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 font-bold flex items-center gap-1">
                     <Clock className="w-3 h-3" aria-hidden="true" />
                     {activeMail.requestedPlacement} ({activeMail.requestedDurationDays} Days)
@@ -385,7 +639,7 @@ export const BrandMailbox: React.FC<BrandMailboxProps> = ({
                         className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-xs text-rose-950 space-y-1"
                       >
                         <div className="flex items-center justify-between text-[10px] text-rose-700 font-bold">
-                          <span>Sakhi Udaan Admin</span>
+                          <span>{MAILBOX_GMAIL_ADDRESS}</span>
                           <span>{new Date(rep.sentAt).toLocaleString()}</span>
                         </div>
                         <p className="leading-relaxed whitespace-pre-line">{rep.message}</p>
@@ -408,26 +662,33 @@ export const BrandMailbox: React.FC<BrandMailboxProps> = ({
                   rows={2}
                   value={replyText}
                   onChange={(e) => setReplyText(e.target.value)}
-                  placeholder={`Reply to ${activeMail.companyName} with pricing, UPI/payment details, or ad slot confirmation...`}
+                  placeholder={
+                    activeMail.source === 'gmail' && isGmailConnected
+                      ? `Reply directly from ${MAILBOX_GMAIL_ADDRESS} to ${activeMail.senderEmail}...`
+                      : `Reply to ${activeMail.companyName} with pricing, UPI/payment details, or ad slot confirmation...`
+                  }
                   className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-slate-300 text-xs text-slate-900 placeholder-slate-400 focus:outline-hidden focus:border-rose-500"
                 />
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <button
-                    type="button"
-                    onClick={handleInsertSampleReply}
-                    className="text-[11px] font-semibold text-slate-600 hover:text-rose-600 flex items-center gap-1 cursor-pointer"
-                  >
-                    <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Insert Quick Reply</span>
-                  </button>
+                  <span className="text-[11px] text-slate-500">
+                    {activeMail.source === 'gmail' && isGmailConnected
+                      ? `Replies send via Gmail from ${MAILBOX_GMAIL_ADDRESS}`
+                      : 'Saved locally in Mailbox'}
+                  </span>
 
                   <button
                     type="submit"
-                    disabled={!replyText.trim()}
+                    disabled={!replyText.trim() || sendingReply}
                     className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     <Send className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Save &amp; Send Reply</span>
+                    <span>
+                      {sendingReply
+                        ? 'Sending...'
+                        : activeMail.source === 'gmail' && isGmailConnected
+                        ? 'Send Reply via Gmail'
+                        : 'Save & Send Reply'}
+                    </span>
                   </button>
                 </div>
               </form>
@@ -435,6 +696,138 @@ export const BrandMailbox: React.FC<BrandMailboxProps> = ({
           )}
         </div>
       </div>
+
+      {/* Modal: Google Apps Script Setup for sakhiudaanadmin@gmail.com */}
+      <ModalDialog
+        open={showGmailSetupModal}
+        onClose={() => setShowGmailSetupModal(false)}
+        titleId="gmail-setup-modal-title"
+        title={`Connect ${MAILBOX_GMAIL_ADDRESS}`}
+        subtitle="Deploy a free Google Apps Script Web App inside this Gmail account so incoming mails arrive here automatically."
+      >
+        <form onSubmit={handleSaveGmailSetup} className="p-6 space-y-5 bg-white">
+          {setupError && (
+            <div
+              role="alert"
+              className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700 font-medium flex items-center gap-2"
+            >
+              <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" aria-hidden="true" />
+              <span>{setupError}</span>
+            </div>
+          )}
+
+          <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5">
+            <h2 className="text-xs font-extrabold text-slate-900">
+              One-Time Setup Steps (2 Minutes)
+            </h2>
+            <ol className="text-xs text-slate-700 list-decimal list-inside space-y-1.5 leading-relaxed">
+              <li>
+                Sign into Google as <strong className="text-slate-900">{MAILBOX_GMAIL_ADDRESS}</strong>{' '}
+                and open <span className="font-mono text-rose-700">https://script.google.com</span>.
+              </li>
+              <li>
+                Click <strong>New project</strong>, delete any starter code, and paste the script
+                below.
+              </li>
+              <li>
+                Click <strong>Deploy → New deployment</strong>, choose type <strong>Web app</strong>,
+                set <strong>Execute as: Me ({MAILBOX_GMAIL_ADDRESS})</strong> and{' '}
+                <strong>Who has access: Anyone</strong>, then authorize Gmail permissions.
+              </li>
+              <li>
+                Copy the generated <strong>Web app URL</strong> (ends with{' '}
+                <code className="text-rose-700">/exec</code>) and paste it below.
+              </li>
+            </ol>
+          </div>
+
+          <div className="rounded-2xl border border-slate-200 overflow-hidden">
+            <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-slate-800">
+                Google Apps Script (Code.gs)
+              </span>
+              <button
+                type="button"
+                onClick={handleCopyScript}
+                className="px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+              >
+                {copiedScript ? (
+                  <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                )}
+                <span>{copiedScript ? 'Copied Script!' : 'Copy Apps Script'}</span>
+              </button>
+            </div>
+            <pre className="p-3.5 text-[11px] text-slate-800 bg-slate-50/70 max-h-48 overflow-auto font-mono leading-relaxed">
+              {GOOGLE_APPS_SCRIPT_CODE}
+            </pre>
+          </div>
+
+          <div className="space-y-3">
+            <div className="space-y-1">
+              <label htmlFor="gas-web-app-url" className="text-xs font-bold text-slate-700">
+                Google Apps Script Web App URL *
+              </label>
+              <input
+                id="gas-web-app-url"
+                type="url"
+                autoFocus
+                value={draftGasUrl}
+                onChange={(e) => setDraftGasUrl(e.target.value)}
+                placeholder="https://script.google.com/macros/s/AKfycb.../exec"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-300 text-xs text-slate-900 placeholder-slate-400"
+              />
+            </div>
+
+            <div className="space-y-1">
+              <label htmlFor="gas-secret" className="text-xs font-bold text-slate-700">
+                Shared Secret (Optional — only if you set SHARED_SECRET in Code.gs)
+              </label>
+              <input
+                id="gas-secret"
+                type="password"
+                value={draftGasSecret}
+                onChange={(e) => setDraftGasSecret(e.target.value)}
+                placeholder="Leave blank unless set in Code.gs"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-300 text-xs text-slate-900 placeholder-slate-400"
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200">
+            <div>
+              {isGmailConnected && (
+                <button
+                  type="button"
+                  disabled={savingSetup}
+                  onClick={() => void handleDisconnectGmail()}
+                  className="px-3.5 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs font-bold cursor-pointer"
+                >
+                  Disconnect
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowGmailSetupModal(false)}
+                className="px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingSetup}
+                className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-rose-600 to-pink-600 hover:from-rose-500 hover:to-pink-500 text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+              >
+                {savingSetup ? 'Connecting...' : 'Save & Sync Inbox'}
+              </button>
+            </div>
+          </div>
+        </form>
+      </ModalDialog>
 
       {/* Modal: Log / Test New Company Mail */}
       <ModalDialog

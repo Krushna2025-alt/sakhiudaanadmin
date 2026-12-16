@@ -51,6 +51,8 @@ export interface BrandInquiryMail {
   receivedAt: string;
   status: InquiryStatus;
   replies: InquiryReply[];
+  source?: 'gmail' | 'manual';
+  gmailThreadId?: string;
 }
 
 export interface AdPackagePlan {

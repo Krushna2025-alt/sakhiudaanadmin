@@ -106,7 +106,7 @@ export const IntegrationHub: React.FC<IntegrationHubProps> = ({
           className="px-4 py-2 rounded-xl bg-slate-50 hover:bg-slate-100 text-slate-800 border border-slate-300 text-xs font-bold flex items-center gap-1.5 cursor-pointer self-start sm:self-auto shrink-0"
         >
           <RotateCcw className="w-3.5 h-3.5 text-rose-600" aria-hidden="true" />
-          <span>Restore Default Data</span>
+          <span>Clear Workspace Data</span>
         </button>
       </div>
 
@@ -117,7 +117,7 @@ export const IntegrationHub: React.FC<IntegrationHubProps> = ({
           className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold flex items-center gap-2"
         >
           <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" aria-hidden="true" />
-          <span>Default campaigns, inquiries, pricing, and site controls restored.</span>
+          <span>Workspace cleared to a clean empty state.</span>
         </div>
       )}
 
@@ -137,7 +137,7 @@ export const IntegrationHub: React.FC<IntegrationHubProps> = ({
             Use <strong className="text-slate-900">Ad Packages &amp; Billing</strong> and{' '}
             <strong className="text-slate-900">Main Site Controls</strong> to adjust rate cards
             and platform modules, or click{' '}
-            <strong className="text-rose-700">Restore Default Data</strong> above anytime.
+            <strong className="text-rose-700">Clear Workspace Data</strong> above anytime.
           </li>
         </ol>
       </div>
